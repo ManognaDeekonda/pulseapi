@@ -2,18 +2,24 @@ import mongoose from 'mongoose'
 import { env } from './config/env.js'
 import { connectDatabase } from './config/database.js'
 import { app } from './app.js'
+import { startScheduler } from './services/scheduler.js'
 
 try {
   await connectDatabase(env.MONGODB_URI)
+  let stopScheduler
   const server = app.listen(env.PORT, '127.0.0.1', error => {
     if (error) {
       console.error('Cannot listen on configured port.')
       process.exitCode = 1
       void mongoose.disconnect()
-    } else console.log(`PulseAPI listening at http://127.0.0.1:${env.PORT}`)
+    } else {
+      stopScheduler = startScheduler()
+      console.log(`PulseAPI listening at http://127.0.0.1:${env.PORT}`)
+    }
   })
-  function shutdown() {
-    server.close(() => mongoose.disconnect())
+  async function shutdown() {
+    await Promise.all([stopScheduler?.(), new Promise(resolve => server.close(resolve))])
+    await mongoose.disconnect()
   }
   process.once('SIGTERM', shutdown)
   process.once('SIGINT', shutdown)

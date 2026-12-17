@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "demo": "node scripts/start-demo.js",
     "dev": "node --watch src/server.js",
     "start": "node src/server.js",
     "test": "vitest run"

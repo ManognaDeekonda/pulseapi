@@ -2,7 +2,7 @@
 
 A local MERN application for tracking API availability, latency and incident recovery. Phase 1 provides a connection screen, readiness API and database schemas. See [the development plan](DEVELOPMENT_PLAN.md) for remaining work.
 
-Phase 2 adds the [monitor management API](docs/API.md). It works with standalone local MongoDB and needs no Gemini key.
+The [backend API](docs/API.md) supports monitor management, scheduled and manual checks, automatic incidents and analytics. It works with standalone local MongoDB and needs no Gemini key.
 
 ## Windows setup
 
@@ -22,18 +22,50 @@ npm.cmd run dev
 
 Open http://127.0.0.1:5173 and check for Connected. The server waits for MongoDB and index initialization before listening. Verify directly with `Invoke-RestMethod http://127.0.0.1:4000/api/health`. Use `npm.cmd run dev -w client` or `npm.cmd run dev -w server` for separate terminals.
 
-PORT and VITE_API_URL must agree. CLIENT_ORIGIN should match the Vite origin. Leave GEMINI_API_KEY and GEMINI_MODEL blank for now. ALLOW_LOCAL_DEMO defaults to false and can only take effect in development. Monitoring, demo and AI support are planned in later phases.
+PORT and VITE_API_URL must agree. CLIENT_ORIGIN should match the Vite origin. Leave GEMINI_API_KEY and GEMINI_MODEL blank for now. ALLOW_LOCAL_DEMO defaults to false and can only take effect in development.
 
 If MongoDB is not installed, run `npm.cmd run db` first in a separate terminal. Leave it running while developing. This optional launcher downloads MongoDB on first use (about 600 MB on Windows) and keeps development data in the ignored .local-db folder. It requires port 27017 to be free.
+
+## Run the local monitoring demo
+
+Start MongoDB, then run `npm.cmd run demo -w server` in a separate terminal. Start one backend in another PowerShell terminal with the following temporary settings. Stop any existing backend first. Enabled monitors are checked automatically on startup.
+
+```powershell
+$env:NODE_ENV = 'development'
+$env:ALLOW_LOCAL_DEMO = 'true'
+npm.cmd start -w server
+```
+
+In a third terminal, run the following sequence within the one-hour interval. Pausing at creation and then resuming schedules an immediate check, so allow that initial scheduled check to finish first.
+
+```powershell
+$api = 'http://127.0.0.1:4000/api'
+$demo = 'http://127.0.0.1:4100'
+Invoke-RestMethod -Method Post -Uri "$demo/mode/healthy"
+$body = @{name='Demo'; url="$demo/health"; intervalSeconds=3600; timeoutMs=3000; latencyThresholdMs=500; enabled=$false} | ConvertTo-Json
+$id = (Invoke-RestMethod -Method Post -Uri "$api/monitors" -ContentType 'application/json' -Body $body).data._id
+$item = "$api/monitors/$id"
+Invoke-RestMethod -Method Patch -Uri "$item/resume"
+Start-Sleep -Seconds 3
+foreach ($mode in 'healthy','failure','failure','healthy') {
+  Invoke-RestMethod -Method Post -Uri "$demo/mode/$mode" | Out-Null
+  (Invoke-RestMethod -Method Post -Uri "$item/check").data | Select-Object health,httpStatus,responseTimeMs
+  (Invoke-RestMethod -Uri "$api/incidents").data.items | Where-Object monitorId -eq $id | Select-Object _id,status,occurrences,durationMs
+}
+(Invoke-RestMethod -Uri "$item/stats").data
+Invoke-RestMethod -Method Patch -Uri "$item/pause"
+```
+
+The two failures share an incident ID. Recovery leaves one RESOLVED incident with two occurrences. If a scheduled check is still running, wait for it to finish and retry the busy action. For slow or timeout responses use POST `/mode/slow?delay=1500` or `/mode/timeout` on the demo server. Timeout mode waits 35 seconds. Pause demo monitors before stopping the demo. Close the temporary terminals to discard the settings.
 
 ## Checks
 
 - `npm.cmd run build` compiles the client.
-- `npm.cmd test` runs Vitest and Supertest against a temporary MongoDB process. The first run needs internet access for a MongoDB binary. Tests ignore the application database URI.
+- `npm.cmd test` runs Vitest and Supertest against isolated temporary MongoDB processes. The first run needs internet access for a MongoDB binary. Tests ignore the application database URI. Stop the standalone demo first so the integration suite can bind loopback port 4100.
 
 ## Design
 
 The React client calls Express over HTTP. Mongoose manages monitors, checkResults and incidents. Health and scheduling are independent. Checks are indexed by monitor and time. A partial unique index limits open incidents to one per monitor. Duration is calculated from timestamps. Confirmed deletion removes associated checks and incidents before removing the monitor.
 
-This unauthenticated project is intended for one localhost backend. Keep it off the public internet. URL format validation alone does not establish network safety. Outbound monitoring will require the Phase 2 network policy.
+This unauthenticated project requires one localhost backend. Keep it off the public internet. One cron task and manual checks share four slots and per-monitor locks in memory. Each check loads current settings, resolves and pins the target, probes with Axios, writes a check, updates the incident and saves monitor health and scheduling. Multiple backend processes would bypass the shared limits and locks.
 

@@ -5,6 +5,7 @@ import mongoose from 'mongoose'
 import { env } from './config/env.js'
 import { rateLimit } from 'express-rate-limit'
 import { monitors } from './routes/monitors.js'
+import { reports } from './routes/reports.js'
 import { ApiError, handleError } from './middleware/errors.js'
 
 export const app = express()
@@ -17,6 +18,7 @@ app.use('/api', rateLimit({
   handler: (req, res, next) => next(new ApiError(429, 'RATE_LIMIT', 'Too many requests'))
 }), express.json({ limit: '16kb' }))
 app.use('/api/monitors', monitors)
+app.use('/api', reports)
 app.get('/api/health', (req, res) => {
   const ready = mongoose.connection.readyState === 1
   res.status(ready ? 200 : 503).json({ data: { ready } })

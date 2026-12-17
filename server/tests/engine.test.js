@@ -1,0 +1,161 @@
+import { beforeAll, afterAll, beforeEach, afterEach, test, expect, vi } from 'vitest'
+import { once } from 'node:events'
+import dns from 'node:dns/promises'
+import axios from 'axios'
+import mongoose from 'mongoose'
+import { MongoMemoryServer } from 'mongodb-memory-server-core'
+import request from 'supertest'
+import { demo } from '../scripts/demo.js'
+import { app } from '../src/app.js'
+import { connectDatabase } from '../src/config/database.js'
+import { Monitor, CheckResult, Incident } from '../src/models/index.js'
+import { check, capacity } from '../src/services/checks.js'
+import { tick, startScheduler } from '../src/services/scheduler.js'
+import { observe } from '../src/services/incidents.js'
+
+vi.hoisted(() => {
+  vi.stubEnv('NODE_ENV', 'development')
+  vi.stubEnv('ALLOW_LOCAL_DEMO', 'true')
+})
+
+const api = request(app)
+const base = '/api/monitors'
+const config = { name: 'Demo', url: 'http://127.0.0.1:4100/health', latencyThresholdMs: 2000 }
+let db, server
+beforeAll(async () => {
+  db = await MongoMemoryServer.create()
+  await connectDatabase(db.getUri('pulseapi_engine_test'))
+  server = demo.listen(4100, '127.0.0.1')
+  await once(server, 'listening')
+}, Number(process.env.PULSEAPI_TEST_DB_TIMEOUT_MS ?? 600000))
+
+const mode = value => request(server).post('/mode/' + value).expect(200)
+beforeEach(async () => {
+  await mode('healthy')
+  await Promise.all([Monitor, CheckResult, Incident].map(model => model.deleteMany({})))
+})
+afterEach(() => vi.restoreAllMocks())
+afterAll(async () => {
+  server?.close()
+  await mongoose.disconnect()
+  await db?.stop()
+  vi.unstubAllEnvs()
+})
+
+test('real loopback workflow records one incident, resolves it and reports analytics', async () => {
+  const { body: { data } } = await api.post(base).send(config).expect(201)
+  const path = base + '/' + data._id
+  const run = async () => (await api.post(path + '/check').expect(200)).body.data
+  expect((await api.get(path + '/stats')).body.data.uptimePercentage).toBeNull()
+  expect(await run()).toMatchObject({ health: 'UP', httpStatus: 200 })
+  await mode('failure')
+  expect(await run()).toMatchObject({ health: 'DOWN', httpStatus: 500, errorCategory: 'HTTP' })
+  const first = await Incident.findOne()
+  await run()
+  const open = (await api.get('/api/incidents?status=OPEN&limit=1').expect(200)).body.data
+  expect(open.total).toBe(1)
+  expect(open.items[0]).toMatchObject({ _id: String(first._id), occurrences: 2, severity: 'CRITICAL' })
+  await mode('healthy')
+  expect((await run()).health).toBe('UP')
+  const resolved = (await api.get('/api/incidents/' + String(first._id)).expect(200)).body.data
+  expect(resolved.status).toBe('RESOLVED')
+  expect(resolved.durationMs).toBe(Date.parse(resolved.resolvedAt) - Date.parse(resolved.startedAt))
+  expect(resolved.durationMs).toBeGreaterThan(0)
+  expect(await Incident.countDocuments()).toBe(1)
+  const history = (await api.get(path + '/history')).body.data
+  expect(history.total).toBe(4)
+  const stats = (await api.get('/api/dashboard/stats')).body.data
+  expect(stats).toMatchObject({ up: 1, totalChecks: 4, uptimePercentage: 50, activeIncidents: 0,
+    resolvedIncidents: 1, averageResolvedDurationMs: resolved.durationMs })
+  expect(stats.averageResponseTimeMs).toBeCloseTo(history.items.reduce((n, x) => n + x.responseTimeMs, 0) / 4)
+  expect((await api.get('/api/dashboard/trends')).body.data.reduce((n, row) => n + row.totalChecks, 0)).toBe(4)
+  await api.get('/api/incidents?status=foo').expect(400)
+  await api.get(path + '/history?limit=101').expect(400)
+  console.log('Demo UP -> DOWN -> DOWN -> UP', { occurrences: resolved.occurrences, status: resolved.status, durationMs: resolved.durationMs })
+})
+
+test('slow and timeout change severity and clear stale HTTP evidence', async () => {
+  const monitor = await Monitor.create({ ...config, latencyThresholdMs: 5, timeoutMs: 500 })
+  await mode('slow?delay=50')
+  expect(await check(monitor.id)).toMatchObject({ health: 'DEGRADED', errorCategory: 'LATENCY' })
+  expect((await Incident.findOne()).severity).toBe('WARNING')
+  await mode('timeout')
+  expect(await check(monitor.id)).toMatchObject({ health: 'DOWN', errorCategory: 'TIMEOUT' })
+  const incident = await Incident.findOne()
+  expect(incident).toMatchObject({ severity: 'CRITICAL', occurrences: 2 })
+  expect(incident.httpStatus).toBeUndefined()
+  expect((await api.get(base + '/' + monitor.id + '/stats')).body.data.uptimePercentage).toBe(50)
+})
+
+test('scheduler selects due enabled monitors only and bounds the batch', async () => {
+  const paused = await Monitor.create({ ...config, enabled: false })
+  await Monitor.create({ ...config, nextCheckAt: new Date(Date.now() + 60000) })
+  await Monitor.create(Array.from({ length: capacity + 1 }, () => ({ ...config })))
+  await tick()
+  expect(await CheckResult.countDocuments()).toBe(capacity)
+  await tick()
+  expect(await CheckResult.countDocuments()).toBe(capacity + 1)
+  expect(await Monitor.countDocuments({ health: 'UNKNOWN' })).toBe(2)
+  await api.post(base + '/' + paused.id + '/check').expect(409)
+  const checked = await Monitor.findOne({ health: 'UP' })
+  expect(checked.nextCheckAt - checked.lastCheckedAt).toBe(60000)
+})
+
+test('live cron checks a due monitor and stops before another is added', async () => {
+  const monitor = await Monitor.create(config)
+  const stop = startScheduler()
+  try {
+    await vi.waitFor(async () => {
+      expect((await Monitor.findById(monitor.id)).health).toBe('UP')
+    }, { timeout: 4000, interval: 100 })
+  } finally {
+    await stop()
+  }
+  await Monitor.create(config)
+  await new Promise(resolve => setTimeout(resolve, 1200))
+  expect(await CheckResult.countDocuments()).toBe(1)
+}, 8000)
+
+test('active request blocks competing checks, edits and deletion until retry', async () => {
+  const monitor = await Monitor.create(config)
+  const path = base + '/' + monitor.id
+  const gate = Promise.withResolvers()
+  const entered = Promise.withResolvers()
+  vi.spyOn(axios, 'get').mockImplementationOnce(() => {
+    entered.resolve()
+    return gate.promise
+  })
+  const pending = check(monitor.id, true)
+  await entered.promise
+  await api.post(path.toUpperCase() + '/check').expect(409)
+  await api.patch(path).send({ name: 'modified' }).expect(409)
+  await api.delete(path + '?confirm=true').expect(409)
+  gate.resolve({ status: 500, data: { destroy() {} } })
+  await pending
+  await api.delete(path + '?confirm=true').expect(200)
+  expect(await CheckResult.countDocuments()).toBe(0)
+  expect(await Incident.countDocuments()).toBe(0)
+})
+
+test('concurrent failure upserts count every occurrence', async () => {
+  const monitor = await Monitor.create(config)
+  await Promise.all(Array.from({ length: 12 }, () => observe({
+    monitorId: monitor._id, checkedAt: new Date(), health: 'DOWN', responseTimeMs: 20, httpStatus: 500
+  })))
+  expect(await Incident.countDocuments()).toBe(1)
+  expect((await Incident.findOne()).occurrences).toBe(12)
+})
+
+test('check revalidates DNS and sanitizes network errors', async () => {
+  await api.post(base).send({ ...config, url: config.url + '?extra=1' }).expect(400)
+  const monitor = await Monitor.create({ ...config, url: 'https://target.test' })
+  const http = vi.spyOn(axios, 'get').mockRejectedValue(new Error('private'))
+  const lookup = vi.spyOn(dns, 'lookup').mockResolvedValueOnce([{ address: '127.0.0.1', family: 4 }])
+    .mockRejectedValueOnce(new Error('DNS detail'))
+  expect((await check(monitor.id)).errorCategory).toBe('POLICY')
+  expect((await check(monitor.id)).errorCategory).toBe('NETWORK')
+  expect(http).not.toHaveBeenCalled()
+  lookup.mockResolvedValue([{ address: '8.8.8.8', family: 4 }])
+  expect(await check(monitor.id)).toMatchObject({ health: 'DOWN', errorMessage: 'Network request failed' })
+  expect(http.mock.calls[0][1]).toMatchObject({ lookup: expect.any(Function), maxRedirects: 0, proxy: false, httpsAgent: false })
+})

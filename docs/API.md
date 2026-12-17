@@ -40,16 +40,38 @@ Invoke-RestMethod -Uri $item
 | latencyThresholdMs | Integer 1–30000 | 1000 |
 | enabled | Boolean | true |
 
-Unknown fields, server-managed state and numeric strings are rejected. New monitors start with health UNKNOWN. Phase 2 makes no outbound HTTP checks.
+Unknown fields, server-managed state and numeric strings are rejected. New monitors start with health UNKNOWN. Enabled monitors are initially due immediately.
+
+## Checks, incidents and reports
+
+| Method | Path | Result under data |
+| --- | --- | --- |
+| POST | /monitors/:id/check | Completed check, including failures, HTTP 200 |
+| GET | /monitors/:id/history | Paginated checks, newest first |
+| GET | /monitors/:id/stats | Lifetime check and incident statistics |
+| GET | /incidents | Paginated incidents, newest start first |
+| GET | /incidents/:id | Incident with latest failure evidence and durationMs |
+| GET | /dashboard/stats | Lifetime statistics and current monitor counts |
+| GET | /dashboard/trends | Hourly mean responseTimeMs (averageResponseTimeMs) and totalChecks over the last 24 hours, UTC, oldest first, empty hours omitted |
+
+History and incident lists accept page (1–10000, default 1) and limit (1–100, default 20). Results contain items, page, limit and total. Filter incidents with `?status=OPEN` or `?status=RESOLVED`. Invalid filters return 400.
+
+Manual checks require an enabled monitor. Paused monitors return 409 PAUSED. Concurrent checks, edits and confirmed deletion for a busy monitor return 409 MONITOR_BUSY. Retry after completion. All four slots occupied returns 503 CHECK_CAPACITY for a new manual check. The single cron task polls every second, takes up to four earliest due enabled monitors and waits for the batch before selecting more. Busy or excess work stays due. Both check paths set nextCheckAt to completion plus intervalSeconds. Slow batches can delay subsequent checks.
+
+Response time includes resolution and time to response headers or failure. The body is discarded. An exact status match is UP unless latency exceeds latencyThresholdMs (DEGRADED, LATENCY). Mismatches (HTTP), timeouts (TIMEOUT), DNS or connection failures (NETWORK) and blocked destinations (POLICY) are DOWN. A missing status means no HTTP response was observed.
+
+DOWN and DEGRADED observations increment one OPEN incident and update severity to CRITICAL or WARNING respectively. UP resolves it. lastObservedAt tracks the last failure. durationMs measures time from first failure to recovery or now. A later failure starts a new incident.
+
+Statistics include totalChecks, averageResponseTimeMs across all completed checks, uptimePercentage (100 × UP and DEGRADED checks divided by all completed checks), activeIncidents, resolvedIncidents and averageResolvedDurationMs. Empty counts are zero, unavailable averages and uptime are null. Dashboard totalMonitors includes mutually exclusive up, down, degraded, unknown and paused counts. Pausing retains all historical samples.
 
 ## Errors and recovery
 
 Errors use `{"error":{"code":"INVALID_ID","message":"Expected a 24-digit hexadecimal ID"}}`. HTTP 400 covers invalid input, DNS failures, blocked destinations and missing delete confirmation. Missing monitors or routes return 404. Oversized bodies return 413, unsupported encodings 415, and rate limits 429 with Retry-After. Unexpected errors return 500 without database details.
 
-Confirm deletion only after the user approves removing all history. Standalone MongoDB cleanup is non-atomic. The API disables the monitor, deletes matching checks and incidents, then deletes the monitor. After a failure some history may already be gone. Retry the confirmed DELETE if the monitor remains. Coordinate future check writers with deletion before introducing concurrent checks.
+Confirm deletion only after the user approves removing all history. Standalone MongoDB cleanup is non-atomic. The API disables the monitor, deletes matching checks and incidents, then deletes the monitor. After a failure some history may already be gone. Retry the confirmed DELETE if the monitor remains. Check, incident and monitor writes are also separate. A database interruption can leave partial results.
 
 ## Destination policy
 
-Creation and URL edits validate literals or all addresses returned by the system resolver. Any non-public answer blocks the target. DNS failures block saving the URL. Local demo targets have no exception in Phase 2.
+Creation, URL edits and every probe validate literals or all addresses returned by the system resolver. Any non-public answer blocks the target. DNS failures block saving the URL. Only the exact string `http://127.0.0.1:4100/health` is exempt when both NODE_ENV=development and ALLOW_LOCAL_DEMO=true. See the [demo instructions](../README.md#run-the-local-monitoring-demo).
 
-For future checks, call `resolveTarget` from `server/src/services/target.js` immediately before every connection. Pass its URL and options together to native Node HTTP or HTTPS. The lookup pins one approved address while preserving the original hostname and disabling socket reuse. Never use a proxy, automatically follow redirects or cache the approval. Reject redirects or separately validate and pin each new destination.
+Axios uses the lookup from `resolveTarget` to pin one approved address while preserving the hostname. Socket reuse, environment proxies and redirects are disabled. A redirect is evaluated as the returned HTTP status.
