@@ -2,6 +2,9 @@
   "name": "pulseapi-server",
   "private": true,
   "type": "module",
+  "config": {
+    "mongodbMemoryServer": { "version": "7.0.50" }
+  },
   "scripts": {
     "demo": "node scripts/start-demo.js",
     "dev": "node --watch src/server.js",
@@ -17,13 +20,13 @@
     "express-rate-limit": "^8.1.0",
     "helmet": "^8.1.0",
     "ipaddr.js": "^2.2.0",
-    "mongoose": "^8.19.0",
+    "mongoose": "^9.13.6",
     "node-cron": "^4.2.1",
     "zod": "^4.1.11"
   },
   "devDependencies": {
-    "mongodb-memory-server-core": "^10.2.1",
+    "mongodb-memory-server-core": "^12.0.0",
     "supertest": "^7.1.4",
-    "vitest": "^3.2.4"
+    "vitest": "^5.1.2"
   }
 }

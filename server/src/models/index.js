@@ -30,10 +30,22 @@ const monitorSchema = new Schema({
 }, { timestamps: true })
 monitorSchema.index({ enabled: 1, nextCheckAt: 1 })
 
+export const incomplete = ['NETWORK', 'TIMEOUT', 'POLICY']
+
+// Old records used responseTimeMs for total probe time, even without a response.
+function timingJSON(_doc, data) {
+  if (incomplete.includes(data.errorCategory)) {
+    data.elapsedMs ??= data.responseTimeMs
+    data.responseTimeMs = null
+  }
+  return data
+}
+
 const evidence = {
   monitorId: { type: Schema.Types.ObjectId, ref: 'Monitor', required: true },
   httpStatus: { type: Number, min: 100, max: 599, validate: Number.isInteger },
-  responseTimeMs: { type: Number, min: 0, required: true },
+  responseTimeMs: { type: Number, min: 0, required() { return !incomplete.includes(this.get('errorCategory')) } },
+  elapsedMs: { type: Number, min: 0 },
   errorCategory: { type: String, enum: ['HTTP', 'TIMEOUT', 'NETWORK', 'LATENCY', 'POLICY'] },
   errorMessage: { type: String, maxlength: 500 }
 }
@@ -42,7 +54,7 @@ const checkSchema = new Schema({
   ...evidence,
   health: { type: String, enum: states, required: true },
   checkedAt: { type: Date, required: true, default: Date.now }
-}, { timestamps: true, collection: 'checkResults' })
+}, { timestamps: true, collection: 'checkResults', toJSON: { transform: timingJSON } })
 checkSchema.index({ monitorId: 1, checkedAt: -1 })
 checkSchema.index({ checkedAt: -1 })
 
@@ -66,7 +78,7 @@ const incidentSchema = new Schema({
     summary: String, observedFacts: [String], possibleCauses: [String], troubleshooting: [String],
     prevention: [String], limitations: String
   }, { _id: false })
-}, { timestamps: true, toJSON: { virtuals: true }, id: false })
+}, { timestamps: true, toJSON: { virtuals: true, transform: timingJSON }, id: false })
 
 incidentSchema.virtual('durationMs').get(function () {
   return (this.resolvedAt ?? Date.now()) - this.startedAt

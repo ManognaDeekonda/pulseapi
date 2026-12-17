@@ -1,6 +1,7 @@
 import { GoogleGenAI } from '@google/genai'
 import { z } from 'zod'
 import { env } from '../config/env.js'
+import { incomplete } from '../models/index.js'
 
 const sentence = z.string().trim().min(1).max(600)
 const items = z.array(sentence).min(1).max(4)
@@ -21,12 +22,13 @@ const messages = {
 
 // Reconstruct messages from known codes. Never interpolate stored free text.
 export function buildEvidence(monitor, incident, history) {
+  const latency = row => incomplete.includes(row.errorCategory) || row.responseTimeMs == null ? null : Math.round(row.responseTimeMs)
   const status = value => Number.isInteger(value) && value >= 100 && value <= 599 ? value : null
   const category = Object.hasOwn(messages, incident.errorCategory) ? incident.errorCategory : null
   return {
     expectedStatus: status(monitor.expectedStatus),
     observedStatus: status(incident.httpStatus),
-    responseTimeMs: Math.round(incident.responseTimeMs),
+    responseTimeMs: latency(incident),
     latencyThresholdMs: Number(monitor.latencyThresholdMs),
     timeoutMs: Number(monitor.timeoutMs),
     errorCategory: category,
@@ -35,7 +37,7 @@ export function buildEvidence(monitor, incident, history) {
     severity: ['CRITICAL', 'WARNING'].includes(incident.severity) ? incident.severity : null,
     recentChecksNewestFirst: history.slice(0, 5).map(check => ({
       health: ['UP', 'DOWN', 'DEGRADED'].includes(check.health) ? check.health : null,
-      httpStatus: status(check.httpStatus), responseTimeMs: Math.round(check.responseTimeMs)
+      httpStatus: status(check.httpStatus), responseTimeMs: latency(check)
     }))
   }
 }
@@ -43,7 +45,7 @@ export function buildEvidence(monitor, incident, history) {
 function facts(e) {
   return [
     `Expected HTTP ${e.expectedStatus}, observed ${e.observedStatus ?? 'no status'}.`,
-    `Elapsed ${e.responseTimeMs} ms, threshold ${e.latencyThresholdMs} ms, timeout ${e.timeoutMs} ms.`,
+    `${e.responseTimeMs == null ? 'No complete response' : 'Response ' + e.responseTimeMs + ' ms'}, threshold ${e.latencyThresholdMs} ms, timeout ${e.timeoutMs} ms.`,
     `${e.severity}, ${e.occurrences} occurrence(s). ${e.errorMessage ?? 'No error category'}.`,
     `Recent checks, newest first: ${e.recentChecksNewestFirst.map(c => c.health).join(', ') || 'none'}.`
   ]

@@ -1,5 +1,5 @@
 import axios from 'axios'
-import { CheckResult } from '../models/index.js'
+import { CheckResult, incomplete } from '../models/index.js'
 import { ApiError } from '../middleware/errors.js'
 import { resolveTarget } from './target.js'
 import { exclusive } from './guard.js'
@@ -21,6 +21,8 @@ async function probe(monitor) {
       resolveTarget(monitor.url),
       new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
     ])
+    // A suspended host may resume before the timer callback is dispatched.
+    if (performance.now() - start >= monitor.timeoutMs) throw new DOMException('Deadline exceeded', 'TimeoutError')
     const response = await axios.get(url.href, {
       signal, timeout: monitor.timeoutMs, lookup: options.lookup,
       httpAgent: options.agent, httpsAgent: options.agent, proxy: false, maxRedirects: 0,
@@ -30,14 +32,16 @@ async function probe(monitor) {
     for await (const _chunk of response.data) {}
     if (httpStatus !== monitor.expectedStatus) errorCategory = 'HTTP'
   } catch (error) {
-    if (signal.aborted || ['ECONNABORTED', 'ETIMEDOUT'].includes(error.code)) errorCategory = 'TIMEOUT'
+    if (signal.aborted || error.name === 'TimeoutError' || ['ECONNABORTED', 'ETIMEDOUT'].includes(error.code)) errorCategory = 'TIMEOUT'
     else if (error.code === 'INVALID_TARGET') errorCategory = 'POLICY'
     else errorCategory = 'NETWORK'
   }
-  const responseTimeMs = performance.now() - start
+  const elapsedMs = performance.now() - start
+  if (elapsedMs >= monitor.timeoutMs) errorCategory = 'TIMEOUT'
+  const responseTimeMs = incomplete.includes(errorCategory) ? null : elapsedMs
   if (!errorCategory && responseTimeMs > monitor.latencyThresholdMs) errorCategory = 'LATENCY'
   return {
-    monitorId: monitor._id, checkedAt: new Date(), httpStatus, responseTimeMs,
+    monitorId: monitor._id, checkedAt: new Date(), httpStatus, responseTimeMs, elapsedMs,
     health: !errorCategory ? 'UP' : errorCategory === 'LATENCY' ? 'DEGRADED' : 'DOWN',
     errorCategory, errorMessage: failures[errorCategory]
   }

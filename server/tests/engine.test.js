@@ -24,12 +24,17 @@ vi.hoisted(() => {
 const api = request(app)
 const base = '/api/monitors'
 const config = { name: 'Demo', url: 'http://127.0.0.1:4100/health', latencyThresholdMs: 2000 }
-let db, server
+let db, server, demoInterceptor
 beforeAll(async () => {
   db = await MongoMemoryServer.create()
   await connectDatabase(db.getUri('pulseapi_engine_test'))
-  server = demo.listen(4100, '127.0.0.1')
+  server = demo.listen(0, '127.0.0.1')
   await once(server, 'listening')
+  // Route only the already validated demo URL to this suite's private listener.
+  demoInterceptor = axios.interceptors.request.use(options => {
+    if (options.url === config.url) options.url = 'http://127.0.0.1:' + server.address().port + '/health'
+    return options
+  })
 }, Number(process.env.PULSEAPI_TEST_DB_TIMEOUT_MS ?? 600000))
 
 const mode = value => request(server).post('/mode/' + value).expect(200)
@@ -39,6 +44,7 @@ beforeEach(async () => {
 })
 afterEach(() => vi.restoreAllMocks())
 afterAll(async () => {
+  axios.interceptors.request.eject(demoInterceptor)
   server?.close()
   await mongoose.disconnect()
   await db?.stop()
@@ -130,6 +136,40 @@ test('slow and timeout change severity and clear stale HTTP evidence', async () 
   expect(incident).toMatchObject({ severity: 'CRITICAL', occurrences: 2 })
   expect(incident.httpStatus).toBeUndefined()
   expect((await api.get(base + '/' + monitor.id + '/stats')).body.data.uptimePercentage).toBe(50)
+})
+
+test('a delayed timer after host suspension cannot turn a late HTTP 200 into latency', async () => {
+  const monitor = await Monitor.create(config)
+  let clock = 0
+  const now = vi.spyOn(performance, 'now').mockImplementation(() => clock)
+  vi.spyOn(axios, 'get').mockImplementationOnce(async () => {
+    clock += 6879805
+    return { status: 200, data: Readable.from(['late']) }
+  })
+  const result = await check(monitor.id)
+  now.mockRestore()
+  expect(result).toMatchObject({ health: 'DOWN', errorCategory: 'TIMEOUT', elapsedMs: 6879805, responseTimeMs: null })
+  const stats = (await api.get(base + '/' + monitor.id + '/stats').expect(200)).body.data
+  expect(stats).toMatchObject({ totalChecks: 1, uptimePercentage: 0, averageResponseTimeMs: null })
+  expect((await api.get('/api/dashboard/trends')).body.data[0].averageResponseTimeMs).toBeNull()
+})
+
+test('legacy timeout elapsed values stay auditable without distorting UTC buckets or uptime', async () => {
+  const monitor = await Monitor.create(config)
+  const checkedAt = new Date(Date.now() - 60000)
+  const sample = { monitorId: monitor._id, checkedAt }
+  await CheckResult.create([
+    { ...sample, health: 'DOWN', errorCategory: 'TIMEOUT', responseTimeMs: 693247 },
+    { ...sample, health: 'UP', httpStatus: 200, responseTimeMs: 123 },
+    { ...sample, health: 'DOWN', errorCategory: 'HTTP', httpStatus: 500, responseTimeMs: 321 },
+    { ...sample, health: 'UP', checkedAt: new Date(Date.now() - 90000000), responseTimeMs: 600 }
+  ])
+  const stats = (await api.get('/api/dashboard/stats').expect(200)).body.data
+  expect(stats).toMatchObject({ totalChecks: 4, uptimePercentage: 50, averageResponseTimeMs: 348 })
+  const rows = (await api.get('/api/dashboard/trends').expect(200)).body.data
+  expect(rows).toEqual([{ hour: checkedAt.toISOString().slice(0,13)+':00:00Z', totalChecks: 3, averageResponseTimeMs: 222 }])
+  const history = (await api.get(base + '/' + monitor.id + '/history')).body.data.items
+  expect(history.find(row => row.errorCategory === 'TIMEOUT')).toMatchObject({ elapsedMs: 693247, responseTimeMs: null })
 })
 
 test('a stalled response body is bounded by the monitor timeout', async () => {

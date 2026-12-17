@@ -1,4 +1,4 @@
-import { Monitor, Incident, CheckResult } from '../models/index.js'
+import { Monitor, Incident, CheckResult, incomplete } from '../models/index.js'
 
 export async function page(model, filter, sort, { page, limit }) {
   const [items, total] = await Promise.all([
@@ -9,6 +9,10 @@ export async function page(model, filter, sort, { page, limit }) {
 }
 
 const available = { $cond: [{ $in: ['$health', ['UP', 'DEGRADED']] }, 1, 0] }
+// $avg ignores null. Keep all check attempts in availability and sample counts.
+const averageResponseTimeMs = { $avg: {
+  $cond: [{ $in: ['$errorCategory', incomplete] }, null, '$responseTimeMs']
+} }
 const countIf = (field, value) => ({ $sum: { $cond: [{ $eq: [field, value] }, 1, 0] } })
 
 export async function stats(monitorId) {
@@ -16,7 +20,7 @@ export async function stats(monitorId) {
   const [[checks], [incidents]] = await Promise.all([
     CheckResult.aggregate([{ $match: filter }, { $group: {
       _id: null, totalChecks: { $sum: 1 }, availableChecks: { $sum: available },
-      averageResponseTimeMs: { $avg: '$responseTimeMs' }
+      averageResponseTimeMs
     } }]),
     Incident.aggregate([{ $match: filter }, { $group: {
       _id: null, activeIncidents: countIf('$status', 'OPEN'), resolvedIncidents: countIf('$status', 'RESOLVED'),
@@ -48,7 +52,7 @@ export function trends() {
     { $match: { checkedAt: { $gte: new Date(Date.now() - 86400000), $lte: new Date() } } },
     { $group: {
       _id: { $dateToString: { date: '$checkedAt', format: '%Y-%m-%dT%H:00:00Z' } },
-      averageResponseTimeMs: { $avg: '$responseTimeMs' }, totalChecks: { $sum: 1 }
+      averageResponseTimeMs, totalChecks: { $sum: 1 }
     } },
     { $sort: { _id: 1 } },
     { $project: { _id: 0, hour: '$_id', totalChecks: 1, averageResponseTimeMs: 1 } }

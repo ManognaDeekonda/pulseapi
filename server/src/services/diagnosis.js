@@ -12,7 +12,7 @@ export async function requestDiagnosis(id) {
   }, {
     $set: { aiStatus: 'PENDING', aiRequestedAt: now, aiManualAt: now },
     $unset: { aiError: 1, aiStartedAt: 1, aiFinishedAt: 1, aiModel: 1 }
-  }, { new: true }).select('aiStatus aiRequestedAt')
+  }, { returnDocument: 'after' }).select('aiStatus aiRequestedAt')
   if (queued) return queued
   const current = await Incident.findById(id).select('aiStatus')
   if (!current) throw new ApiError(404, 'NOT_FOUND', 'Incident not found')
@@ -38,7 +38,7 @@ export async function processNextDiagnosis() {
   if (!env.GEMINI_API_KEY) return
   const incident = await Incident.findOneAndUpdate({ aiStatus: 'PENDING' }, {
     $set: { aiStatus: 'PROCESSING', aiStartedAt: new Date(), aiModel: env.GEMINI_MODEL }
-  }, { sort: { aiRequestedAt: 1 }, new: true })
+  }, { sort: { aiRequestedAt: 1 }, returnDocument: 'after' })
   if (!incident) return
 
   let result
@@ -46,7 +46,7 @@ export async function processNextDiagnosis() {
     const [monitor, history] = await Promise.all([
       Monitor.findById(incident.monitorId).select('expectedStatus timeoutMs latencyThresholdMs').lean(),
       CheckResult.find({ monitorId: incident.monitorId, checkedAt: { $lte: incident.lastObservedAt } })
-        .sort({ checkedAt: -1 }).limit(5).select('health httpStatus responseTimeMs').lean()
+        .sort({ checkedAt: -1 }).limit(5).select('health httpStatus responseTimeMs errorCategory').lean()
     ])
     result = monitor
       ? await diagnose(buildEvidence(monitor, incident, history), incident.aiModel)

@@ -28,7 +28,7 @@ export function update(id, changes) {
 async function applyChanges(id, changes) {
   if (changes.url) await resolveTarget(changes.url)
   if (changes.enabled === true) changes.nextCheckAt = new Date()
-  return required(await Monitor.findByIdAndUpdate(id, { $set: changes }, { new: true, runValidators: true }))
+  return required(await Monitor.findByIdAndUpdate(id, { $set: changes }, { returnDocument: 'after', runValidators: true }))
 }
 
 export function remove(id) {

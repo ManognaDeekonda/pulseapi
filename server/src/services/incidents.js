@@ -1,7 +1,7 @@
 import { Incident } from '../models/index.js'
 import { env } from '../config/env.js'
 
-export async function observe({ monitorId, health, checkedAt, responseTimeMs, httpStatus, errorCategory, errorMessage }) {
+export async function observe({ monitorId, health, checkedAt, responseTimeMs, elapsedMs, httpStatus, errorCategory, errorMessage }) {
   const filter = { monitorId, status: 'OPEN' }
   if (health === 'UP') {
     const incident = await Incident.findOne(filter)
@@ -22,12 +22,12 @@ export async function observe({ monitorId, health, checkedAt, responseTimeMs, ht
     $inc: { occurrences: 1 },
     $set: {
       incidentType: health, severity: health === 'DOWN' ? 'CRITICAL' : 'WARNING',
-      responseTimeMs, errorCategory, errorMessage
+      responseTimeMs, elapsedMs: elapsedMs ?? responseTimeMs, errorCategory, errorMessage
     }
   }
   if (httpStatus == null) change.$unset = { httpStatus: 1 }
   else change.$set.httpStatus = httpStatus
-  const options = { new: true, runValidators: true }
+  const options = { returnDocument: 'after', runValidators: true }
   try {
     return await Incident.findOneAndUpdate(filter, change, { ...options, upsert: true })
   } catch (error) {

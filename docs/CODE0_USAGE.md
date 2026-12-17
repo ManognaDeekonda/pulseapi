@@ -1,6 +1,6 @@
 # Code0 activity log
 
-Reserved for the applicant. Complete 3–5 entries only after genuine Code0 extension use. Keep Codex work separate.
+This log preserves four Code0 activities. Code0 reviews, Codex implementation and developer verification are recorded separately. Pending verification fields refer to the specific activities, even where the developer has separately exercised the application.
 
 ## 1. Review and validate MongoDB schema design
 
@@ -71,21 +71,37 @@ Codex ran `npm.cmd test` after adding both tests. All 28 tests across 5 files pa
 
 Pending the developer's own test run.
 
-## 4. Improve or refactor a backend component
+## Subsequent QA (Codex)
 
-- Development task
-- Actual prompt given to Code0
-- Code0's contribution
-- Changes accepted or rejected
-- Independent verification performed
-- Final outcome
+The developer reported manually exercising public and local monitoring, HTTP 500 handling, deduplication, degradation, recovery and Gemini diagnosis. This report does not establish independent execution of the activity-specific automated suites.
 
-## 5. Generate and independently validate additional test cases
+Phase 6 added separate server lifecycle and timing regression tests. The server tests cover a real occupied port and handler-driven shutdown, with simulated process signal events on Windows. They do not test native Windows console delivery or the separate persistent database launcher's OS-signal lifecycle. The original findings above describe the state at the time of each activity.
 
-- Development task
-- Actual prompt given to Code0
-- Code0's contribution
-- Changes accepted or rejected
-- Independent verification performed
-- Final outcome
+## 4. Final pre-submission engineering review
+
+### Code0 — read-only review
+
+- **Review scope:** Final review of the current modified and untracked PulseAPI files, covering atomic incident upserts and partial unique indexes; severity transitions and automatic recovery; scheduler concurrency and response-body deadlines; SSRF protections, DNS pinning and the exact loopback demo exception; Gemini evidence validation and credential handling; sample-based uptime; and frontend polling, stale-request cancellation and latency charts.
+- **Review outcome:** No mandatory fixes were identified for the intended local, single-backend GitHub submission. Public/shared deployment still requires authentication, authorization and additional outbound-network controls.
+- **Code0 verification:** Code0 independently ran `npm.cmd test`: 7 test files passed, 51 tests passed, 0 failures, in 13.24 seconds. This was a read-only implementation review; no application source was changed.
+- **Reported review duration and usage:** 7 minutes 24 seconds; 316k tokens and 104 tools.
+- **Not run by Code0:** The production build and dependency audit were not independently rerun.
+
+### Developer — independent verification
+
+The developer separately reported:
+
+- `npm.cmd test`: 7 files, 51 tests passed, 0 failures, in 12.82 seconds.
+- `npm.cmd run build`: successful in 6.86 seconds, with 2361 modules transformed.
+- `git check-ignore` confirmed `server/.env` and `.local-db/` are ignored; `git ls-files` confirmed neither is tracked.
+
+These results are separate from Code0's test run. The build was not rerun by Code0.
+
+### Remaining limitations
+
+- No frontend automated test suite.
+- Native Windows console signal delivery remains a manual verification item.
+- Scheduling, locks and check concurrency support one backend process.
+- No retention or rollup policies.
+- Authentication, authorization and additional outbound-network controls are required before public/shared deployment.
 
