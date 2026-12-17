@@ -65,6 +65,19 @@ const incidentSchema = new Schema({
 incidentSchema.virtual('durationMs').get(function () {
   return (this.resolvedAt ?? Date.now()) - this.startedAt
 })
+// Document update operations must save a validated document or enforce these same invariants themselves;
+// runValidators on an update does not execute this document middleware.
+incidentSchema.pre('validate', function () {
+  if (this.status === 'OPEN' && this.resolvedAt !== undefined) {
+    this.invalidate('resolvedAt', 'Open incidents must not have a resolvedAt value')
+  }
+  if (this.startedAt && this.lastObservedAt && this.startedAt > this.lastObservedAt) {
+    this.invalidate('lastObservedAt', 'lastObservedAt must not be before startedAt')
+  }
+  if (this.lastObservedAt && this.resolvedAt && this.lastObservedAt > this.resolvedAt) {
+    this.invalidate('resolvedAt', 'resolvedAt must not be before lastObservedAt')
+  }
+})
 incidentSchema.index({ monitorId: 1 }, { unique: true, partialFilterExpression: { status: 'OPEN' } })
 incidentSchema.index({ monitorId: 1, startedAt: -1 })
 incidentSchema.index({ startedAt: -1 })
