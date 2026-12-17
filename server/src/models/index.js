@@ -1,0 +1,74 @@
+import { Schema, model } from 'mongoose'
+
+const states = ['UP', 'DOWN', 'DEGRADED']
+const integer = (min, max, fallback) => ({
+  type: Number, required: true, min, max, validate: Number.isInteger, default: fallback
+})
+
+function isHttpUrl(value) {
+  try {
+    const url = new URL(value)
+    return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password
+  } catch {
+    return false
+  }
+}
+
+const monitorSchema = new Schema({
+  name: { type: String, required: true, trim: true, maxlength: 100 },
+  url: { type: String, required: true, trim: true, maxlength: 2048, validate: isHttpUrl },
+  method: { type: String, enum: ['GET'], required: true, default: 'GET' },
+  expectedStatus: integer(100, 599, 200),
+  intervalSeconds: integer(10, 86400, 60),
+  timeoutMs: integer(100, 30000, 5000),
+  latencyThresholdMs: integer(1, 30000, 1000),
+  description: { type: String, trim: true, maxlength: 500 },
+  enabled: { type: Boolean, required: true, default: true },
+  health: { type: String, enum: [...states, 'UNKNOWN'], required: true, default: 'UNKNOWN' },
+  lastCheckedAt: Date,
+  nextCheckAt: { type: Date, default: Date.now }
+}, { timestamps: true })
+monitorSchema.index({ enabled: 1, nextCheckAt: 1 })
+
+const evidence = {
+  monitorId: { type: Schema.Types.ObjectId, ref: 'Monitor', required: true },
+  httpStatus: { type: Number, min: 100, max: 599, validate: Number.isInteger },
+  responseTimeMs: { type: Number, min: 0, required: true },
+  errorCategory: { type: String, enum: ['HTTP', 'TIMEOUT', 'NETWORK', 'LATENCY', 'POLICY'] },
+  errorMessage: { type: String, maxlength: 500 }
+}
+
+const checkSchema = new Schema({
+  ...evidence,
+  health: { type: String, enum: states, required: true },
+  checkedAt: { type: Date, required: true, default: Date.now }
+}, { timestamps: true, collection: 'checkResults' })
+checkSchema.index({ monitorId: 1, checkedAt: -1 })
+checkSchema.index({ checkedAt: -1 })
+
+const incidentSchema = new Schema({
+  ...evidence,
+  incidentType: { type: String, enum: ['DOWN', 'DEGRADED'], required: true },
+  severity: { type: String, enum: ['CRITICAL', 'WARNING'], required: true },
+  status: { type: String, enum: ['OPEN', 'RESOLVED'], required: true, default: 'OPEN' },
+  startedAt: { type: Date, required: true },
+  lastObservedAt: { type: Date, required: true },
+  resolvedAt: { type: Date, required() { return this.status === 'RESOLVED' } },
+  occurrences: integer(1, Number.MAX_SAFE_INTEGER, 1),
+  aiStatus: { type: String, enum: ['UNAVAILABLE', 'PENDING', 'COMPLETED', 'FAILED'], default: 'UNAVAILABLE' },
+  analysis: new Schema({
+    summary: String, possibleCauses: [String], troubleshooting: [String],
+    prevention: [String], limitations: String
+  }, { _id: false })
+}, { timestamps: true, toJSON: { virtuals: true }, id: false })
+
+incidentSchema.virtual('durationMs').get(function () {
+  return (this.resolvedAt ?? Date.now()) - this.startedAt
+})
+incidentSchema.index({ monitorId: 1 }, { unique: true, partialFilterExpression: { status: 'OPEN' } })
+incidentSchema.index({ monitorId: 1, startedAt: -1 })
+incidentSchema.index({ startedAt: -1 })
+
+export const Monitor = model('Monitor', monitorSchema)
+export const CheckResult = model('CheckResult', checkSchema)
+export const Incident = model('Incident', incidentSchema)
