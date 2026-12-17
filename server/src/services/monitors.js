@@ -1,0 +1,36 @@
+import { Monitor, CheckResult, Incident } from '../models/index.js'
+import { ApiError } from '../middleware/errors.js'
+import { resolveTarget } from './target.js'
+
+function required(monitor) {
+  if (!monitor) throw new ApiError(404, 'NOT_FOUND', 'Monitor not found')
+  return monitor
+}
+
+export function list() {
+  return Monitor.find().sort({ createdAt: -1, _id: -1 })
+}
+
+export async function get(id) {
+  return required(await Monitor.findById(id))
+}
+
+export async function create(config) {
+  await resolveTarget(config.url)
+  return Monitor.create(config)
+}
+
+export async function update(id, changes) {
+  if (changes.url) await resolveTarget(changes.url)
+  if (changes.enabled === true) changes.nextCheckAt = new Date()
+  return required(await Monitor.findByIdAndUpdate(id, { $set: changes }, { new: true, runValidators: true }))
+}
+
+export async function remove(id) {
+  // Standalone MongoDB has no multi-document transactions. Keep the parent until cleanup succeeds.
+  await update(id, { enabled: false })
+  await CheckResult.deleteMany({ monitorId: id })
+  await Incident.deleteMany({ monitorId: id })
+  required(await Monitor.findByIdAndDelete(id))
+  return { deleted: true, id }
+}

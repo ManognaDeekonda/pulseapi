@@ -2,6 +2,8 @@
 
 A local MERN application for tracking API availability, latency and incident recovery. Phase 1 provides a connection screen, readiness API and database schemas. See [the development plan](DEVELOPMENT_PLAN.md) for remaining work.
 
+Phase 2 adds the [monitor management API](docs/API.md). It works with standalone local MongoDB and needs no Gemini key.
+
 ## Windows setup
 
 Open the project folder in VS Code. In its PowerShell terminal, use Node.js 22.12+ or Node.js 24 and npm.
@@ -31,7 +33,7 @@ If MongoDB is not installed, run `npm.cmd run db` first in a separate terminal. 
 
 ## Design
 
-The React client calls Express over HTTP. Mongoose manages monitors, checkResults and incidents. Health and scheduling are independent. Checks are indexed by monitor and time. A partial unique index limits open incidents to one per monitor. Duration is calculated from timestamps. The planned delete operation removes associated checks and incidents after confirmation.
+The React client calls Express over HTTP. Mongoose manages monitors, checkResults and incidents. Health and scheduling are independent. Checks are indexed by monitor and time. A partial unique index limits open incidents to one per monitor. Duration is calculated from timestamps. Confirmed deletion removes associated checks and incidents before removing the monitor.
 
 This unauthenticated project is intended for one localhost backend. Keep it off the public internet. URL format validation alone does not establish network safety. Outbound monitoring will require the Phase 2 network policy.
 
