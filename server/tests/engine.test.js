@@ -77,6 +77,48 @@ test('real loopback workflow records one incident, resolves it and reports analy
   console.log('Demo UP -> DOWN -> DOWN -> UP', { occurrences: resolved.occurrences, status: resolved.status, durationMs: resolved.durationMs })
 })
 
+test('a new failure after recovery preserves the resolved incident and starts a fresh count', async () => {
+  const monitor = await Monitor.create(config)
+  const filter = { monitorId: monitor._id }
+  expect((await check(monitor.id)).health).toBe('UP')
+  expect(await Incident.countDocuments(filter)).toBe(0)
+
+  await mode('failure')
+  expect((await check(monitor.id)).health).toBe('DOWN')
+  const first = await Incident.findOne(filter).lean()
+  expect(first).toMatchObject({ status: 'OPEN', occurrences: 1 })
+  expect((await check(monitor.id)).health).toBe('DOWN')
+  expect(await Incident.findById(first._id).lean()).toMatchObject({ status: 'OPEN', occurrences: 2 })
+
+  await mode('healthy')
+  expect((await check(monitor.id)).health).toBe('UP')
+  const resolved = await Incident.findById(first._id).lean()
+  expect(resolved).toMatchObject({ status: 'RESOLVED', occurrences: 2, resolvedAt: expect.any(Date) })
+
+  await mode('failure')
+  expect((await check(monitor.id)).health).toBe('DOWN')
+  const fresh = await Incident.findOne({ ...filter, status: 'OPEN' }).lean()
+  expect(fresh).toMatchObject({ occurrences: 1, incidentType: 'DOWN' })
+  expect(String(fresh._id)).not.toBe(String(first._id))
+  expect(await Incident.countDocuments(filter)).toBe(2)
+  expect(await Incident.findById(first._id).lean()).toEqual(resolved)
+})
+
+test('DOWN to DEGRADED lowers severity from CRITICAL to WARNING on the same open incident', async () => {
+  const monitor = await Monitor.create({ ...config, latencyThresholdMs: 5 })
+  await mode('failure')
+  expect((await check(monitor.id)).health).toBe('DOWN')
+  const first = await Incident.findOne({ monitorId: monitor._id }).lean()
+  expect(first).toMatchObject({ status: 'OPEN', incidentType: 'DOWN', severity: 'CRITICAL', occurrences: 1 })
+
+  await mode('slow?delay=50')
+  expect((await check(monitor.id)).health).toBe('DEGRADED')
+  expect(await Incident.countDocuments({ monitorId: monitor._id })).toBe(1)
+  expect(await Incident.findById(first._id).lean()).toMatchObject({
+    status: 'OPEN', incidentType: 'DEGRADED', severity: 'WARNING', occurrences: 2, startedAt: first.startedAt
+  })
+})
+
 test('slow and timeout change severity and clear stale HTTP evidence', async () => {
   const monitor = await Monitor.create({ ...config, latencyThresholdMs: 5, timeoutMs: 500 })
   await mode('slow?delay=50')

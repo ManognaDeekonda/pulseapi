@@ -8,8 +8,8 @@ const schema = z.object({
   CLIENT_ORIGIN: z.url().default('http://127.0.0.1:5173'),
   MONGODB_URI: z.string().regex(/^mongodb(\+srv)?:\/\/.+/).default('mongodb://127.0.0.1:27017/pulseapi'),
   ALLOW_LOCAL_DEMO: z.enum(['true', 'false']).default('false'),
-  GEMINI_API_KEY: z.string().optional(),
-  GEMINI_MODEL: z.string().optional()
+  GEMINI_API_KEY: z.string().trim().optional(),
+  GEMINI_MODEL: z.string().trim().optional().transform(value => value || 'gemini-3.1-flash-lite')
 })
 
 const result = schema.safeParse(process.env)

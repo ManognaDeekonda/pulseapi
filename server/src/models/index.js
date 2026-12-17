@@ -55,9 +55,15 @@ const incidentSchema = new Schema({
   lastObservedAt: { type: Date, required: true },
   resolvedAt: { type: Date, required() { return this.status === 'RESOLVED' } },
   occurrences: integer(1, Number.MAX_SAFE_INTEGER, 1),
-  aiStatus: { type: String, enum: ['UNAVAILABLE', 'PENDING', 'COMPLETED', 'FAILED'], default: 'UNAVAILABLE' },
+  aiStatus: { type: String, enum: ['UNAVAILABLE', 'PENDING', 'PROCESSING', 'COMPLETED', 'FAILED'], default: 'UNAVAILABLE' },
+  aiRequestedAt: Date,
+  aiStartedAt: Date,
+  aiFinishedAt: Date,
+  aiManualAt: Date,
+  aiModel: String,
+  aiError: String,
   analysis: new Schema({
-    summary: String, possibleCauses: [String], troubleshooting: [String],
+    summary: String, observedFacts: [String], possibleCauses: [String], troubleshooting: [String],
     prevention: [String], limitations: String
   }, { _id: false })
 }, { timestamps: true, toJSON: { virtuals: true }, id: false })
@@ -81,6 +87,7 @@ incidentSchema.pre('validate', function () {
 incidentSchema.index({ monitorId: 1 }, { unique: true, partialFilterExpression: { status: 'OPEN' } })
 incidentSchema.index({ monitorId: 1, startedAt: -1 })
 incidentSchema.index({ startedAt: -1 })
+incidentSchema.index({ aiStatus: 1, aiRequestedAt: 1 })
 
 export const Monitor = model('Monitor', monitorSchema)
 export const CheckResult = model('CheckResult', checkSchema)

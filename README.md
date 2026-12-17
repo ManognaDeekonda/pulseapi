@@ -2,7 +2,7 @@
 
 A local MERN application for tracking API availability, latency and incident recovery. Phase 1 provides a connection screen, readiness API and database schemas. See [the development plan](DEVELOPMENT_PLAN.md) for remaining work.
 
-The [backend API](docs/API.md) supports monitor management, scheduled and manual checks, automatic incidents and analytics. It works with standalone local MongoDB and needs no Gemini key.
+The [backend API](docs/API.md) supports monitor management, scheduled and manual checks, automatic incidents, analytics and optional Gemini diagnosis. Standalone local MongoDB is sufficient. Monitoring and incident recovery work without a Gemini key.
 
 ## Windows setup
 
@@ -22,9 +22,27 @@ npm.cmd run dev
 
 Open http://127.0.0.1:5173 and check for Connected. The server waits for MongoDB and index initialization before listening. Verify directly with `Invoke-RestMethod http://127.0.0.1:4000/api/health`. Use `npm.cmd run dev -w client` or `npm.cmd run dev -w server` for separate terminals.
 
-PORT and VITE_API_URL must agree. CLIENT_ORIGIN should match the Vite origin. Leave GEMINI_API_KEY and GEMINI_MODEL blank for now. ALLOW_LOCAL_DEMO defaults to false and can only take effect in development.
+PORT and VITE_API_URL must agree. CLIENT_ORIGIN should match the Vite origin. ALLOW_LOCAL_DEMO defaults to false and can only take effect in development.
 
 If MongoDB is not installed, run `npm.cmd run db` first in a separate terminal. Leave it running while developing. This optional launcher downloads MongoDB on first use (about 600 MB on Windows) and keeps development data in the ignored .local-db folder. It requires port 27017 to be free.
+
+## Optional Gemini diagnosis
+
+Use [Google AI Studio](https://aistudio.google.com/apikey) to create a key. Edit only the ignored `server/.env` file relative to the repository root. Replace the placeholder locally and restart the backend. Keep credentials out of both example files, the client and all VITE_ variables.
+
+```dotenv
+GEMINI_API_KEY=replace_with_your_private_key
+GEMINI_MODEL=gemini-3.1-flash-lite
+```
+
+Leave the key empty to disable external requests. A blank model uses [Gemini 3.1 Flash-Lite](https://ai.google.dev/gemini-api/docs/models/gemini-3.1-flash-lite). With a key enabled, new incidents automatically send bounded status, timing and failure evidence to Google. Pending work resumes on startup. Provider usage may incur charges. The server sends no monitored URLs, names, response bodies, headers or raw error text.
+
+To verify credentials separately, run the following from the repository root. This explicitly makes one live SDK request with synthetic HTTP 500 evidence. It uses no MongoDB records and prints only the validation result or a safe error code.
+
+```powershell
+Push-Location server
+try { node scripts/verify-gemini.js } finally { Pop-Location }
+```
 
 ## Run the local monitoring demo
 
@@ -58,9 +76,25 @@ Invoke-RestMethod -Method Patch -Uri "$item/pause"
 
 The two failures share an incident ID. Recovery leaves one RESOLVED incident with two occurrences. If a scheduled check is still running, wait for it to finish and retry the busy action. For slow or timeout responses use POST `/mode/slow?delay=1500` or `/mode/timeout` on the demo server. Timeout mode waits 35 seconds. Pause demo monitors before stopping the demo. Close the temporary terminals to discard the settings.
 
+## Inspect the demo diagnosis
+
+After the demo sequence above, use the same PowerShell terminal. The new incident automatically queues one diagnosis when a key is configured. Resolution does not cancel it.
+
+```powershell
+$incident = (Invoke-RestMethod -Uri "$api/incidents?limit=100").data.items |
+  Where-Object monitorId -eq $id | Select-Object -First 1
+$detail = "$api/incidents/$($incident._id)"
+$result = (Invoke-RestMethod -Uri $detail).data
+$result | Select-Object status,aiStatus,aiModel,aiRequestedAt,aiStartedAt,aiFinishedAt,aiError
+$result.analysis | ConvertTo-Json -Depth 5
+```
+
+Repeat the last three lines to refresh. If FAILED or UNAVAILABLE, address the cause, restart after configuration changes and run `Invoke-RestMethod -Method Post -Uri "$detail/analyze"` once. A 202 means queued. The [diagnosis API](docs/API.md#incident-diagnosis) explains retry limits. Compare locally computed observedFacts with the original check history. Treat all generated text as unverified guidance for a human operator.
+
 ## Checks
 
 - `npm.cmd run build` compiles the client.
+- Gemini tests use a mocked SDK. Only the explicit verification script or a running configured backend makes live diagnosis requests.
 - `npm.cmd test` runs Vitest and Supertest against isolated temporary MongoDB processes. The first run needs internet access for a MongoDB binary. Tests ignore the application database URI. Stop the standalone demo first so the integration suite can bind loopback port 4100.
 
 ## Design

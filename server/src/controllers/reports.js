@@ -3,6 +3,7 @@ import { CheckResult, Incident } from '../models/index.js'
 import { ApiError } from '../middleware/errors.js'
 import { get } from '../services/monitors.js'
 import { check } from '../services/checks.js'
+import { requestDiagnosis } from '../services/diagnosis.js'
 import { page, stats, trends } from '../services/reports.js'
 
 const pagination = z.strictObject({
@@ -29,6 +30,10 @@ export async function history(req, res) {
 export async function incidents(req, res) {
   const query = parse(incidentQuery, req)
   res.json({ data: await page(Incident, query.status ? { status: query.status } : {}, { startedAt: -1, _id: -1 }, query) })
+}
+
+export async function analyze(req, res) {
+  res.status(202).json({ data: await requestDiagnosis(req.params.id) })
 }
 
 export async function incident(req, res) {

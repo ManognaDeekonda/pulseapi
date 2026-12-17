@@ -50,14 +50,26 @@ Code0 could not implement the recommendations or run the tests in that work item
 
 Pending. The developer will record independent verification here separately from Codex’s automated runs.
 
-## 3. Debug and validate incident deduplication
+## 3. Review incident automation and validate incident transitions
 
-- Development task
-- Actual prompt given to Code0
-- Code0's contribution
-- Changes accepted or rejected
-- Independent verification performed
-- Final outcome
+### Code0 — read-only review
+
+Code0 reviewed incident automation and reported a clean working tree with no files modified. Its baseline run passed 26 tests across 5 files in 7.41 seconds. Code0 found atomic incident upserts, partial unique index enforcement, duplicate-key retry, occurrence counting and automatic resolution sound for the normal single-process workflow.
+
+### Codex — integration tests and documentation
+
+Codex added two integration tests in `server/tests/engine.test.js` using the local demo API and isolated MongoDB. No runtime code changed.
+
+- Healthy → failure → repeated failure → recovery → new failure preserved the entire resolved record with two occurrences. The next failure created a distinct OPEN incident with one occurrence.
+- DOWN → DEGRADED changed CRITICAL to WARNING on the same OPEN incident. Severity reflects the current observation and can decrease during an incident.
+
+Codex documented [monitoring and analytics limitations](API.md#monitoring-and-analytics-limitations), including process-local concurrency, cross-instance observation ordering, sample-based uptime, dashboard weighting by check frequency, unenforced foreign keys and non-transactional writes.
+
+Codex ran `npm.cmd test` after adding both tests. All 28 tests across 5 files passed in 8.99 seconds, with 0 failures.
+
+### Developer — independent verification
+
+Pending the developer's own test run.
 
 ## 4. Improve or refactor a backend component
 

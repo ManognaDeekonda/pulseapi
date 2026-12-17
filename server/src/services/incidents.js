@@ -1,4 +1,5 @@
 import { Incident } from '../models/index.js'
+import { env } from '../config/env.js'
 
 export async function observe({ monitorId, health, checkedAt, responseTimeMs, httpStatus, errorCategory, errorMessage }) {
   const filter = { monitorId, status: 'OPEN' }
@@ -13,7 +14,10 @@ export async function observe({ monitorId, health, checkedAt, responseTimeMs, ht
   // On insert both dates start equal. Subsequent observations can only advance
   // lastObservedAt. OPEN records never receive a resolvedAt.
   const change = {
-    $setOnInsert: { startedAt: checkedAt },
+    $setOnInsert: {
+      startedAt: checkedAt,
+      ...(env.GEMINI_API_KEY ? { aiStatus: 'PENDING', aiRequestedAt: new Date() } : { aiStatus: 'UNAVAILABLE' })
+    },
     $max: { lastObservedAt: checkedAt },
     $inc: { occurrences: 1 },
     $set: {
