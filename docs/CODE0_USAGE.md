@@ -20,12 +20,35 @@ Reserved for the applicant. Complete 3–5 entries only after genuine Code0 exte
 
 ## 2. Review the monitoring service and timeout handling
 
-- Development task
-- Actual prompt given to Code0
-- Code0's contribution
-- Changes accepted or rejected
-- Independent verification performed
-- Final outcome
+- **Development task:** Review the Phase 3 monitoring engine and add deterministic tests for body timeouts, DNS timeouts, mixed manual/scheduled concurrency, and graceful scheduler shutdown. Fix only confirmed defects, defer OS-signal/server-bind lifecycle tests, and do not start Phase 4.
+- **Actual prompt:** “Based on your monitoring engine review, implement the following missing automated test cases: slow or stalled HTTP response body after receiving headers and verify timeout; DNS resolution timeout and verify no delayed outbound request; concurrent manual and scheduled checks and verify the concurrency limit; graceful shutdown during a slow check if achievable without significant architectural changes. If a test reveals a bug, explain the root cause and implement the smallest reliable fix. Run the complete test suite. Defer OS-signal and server bind-error lifecycle tests. Update Activity 2, leave independent verification for me, and do not start Phase 4.”
+
+### Code0 — review and test-gap identification
+
+Code0 identified gaps in monitoring-engine coverage. The original review excerpt ends mid-word and is reproduced as supplied.
+
+> Test gaps: Existing tests cover slow/timeout classification, due/paused selection, bounded scheduler batches, live cron stop, per-monitor conflicts during active checks, deletion retry, and SSRF protections (`server/tests/engine.test.js`, `server/tests/monitors.test.js`). Missing useful cases include a slow or stalled response body after headers, timeout during DNS with proof no late request starts, the actual maximum simultaneous check count including manual checks, shutdown while a slow check is in flight, and the server’s OS-signal/bind-error lifecy
+
+#### Code0 execution error
+
+> The user pressed Run all on work item 6b238eeeaed68358e1521cb3. None of the repositories this plan names are checked out here (pulseapi), so there is nothing to edit. Tell the user they need to clone them before this can be built.
+
+#### Code0 final response
+
+> The repository isn’t checked out for this work item, so I can’t complete its remaining tasks here. Please check out `pulseapi` in CodeZero, then run the work item again.
+
+Code0 could not implement the recommendations or run the tests in that work item because its workspace lacked a checkout of `pulseapi`.
+
+### Codex — test implementation, confirmed fix and automated results
+
+- **Confirmed defect.** Against the committed checker at `7f6fe4e`, the focused stalled-body test failed. HTTP 200 headers produced UP before the body completed. Codex verified and retained the minimal fix already present in the local implementation in `server/src/services/checks.js`. The checker drains the response stream without retaining chunks, so the existing deadline covers the body and a stall yields DOWN/TIMEOUT with HTTP 200 preserved.
+- **Test changes.** In `server/tests/engine.test.js`, Codex completed the four recommended tests from existing drafts using controlled abort signals, mocked DNS and Axios, promise barriers and a captured cron callback. A late public DNS answer triggered zero HTTP requests. Two manual API checks and a scheduled batch peaked at four simultaneous requests and another manual request received 503. Scheduler stop remained pending until the held check was released and its result and monitor state were saved. No further runtime changes were needed.
+- **Full suite.** Codex ran `npm.cmd test` against the working tree. Vitest reported 5 test files passed, 26 tests passed, 0 failed in 8.99 seconds. The focused failure above was a separate run against the committed version.
+- **Remaining gaps.** OS-signal handling and the server-bind error lifecycle remain untested. The controlled tests exercise the scheduler stop function directly and mock network boundaries. Concurrency is process-local.
+
+### Developer — independent verification
+
+Pending. The developer will record independent verification here separately from Codex’s automated runs.
 
 ## 3. Debug and validate incident deduplication
 

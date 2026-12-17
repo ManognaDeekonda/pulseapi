@@ -27,7 +27,7 @@ async function probe(monitor) {
       responseType: 'stream', decompress: false, validateStatus: () => true
     })
     httpStatus = response.status
-    response.data.destroy()
+    for await (const _chunk of response.data) {}
     if (httpStatus !== monitor.expectedStatus) errorCategory = 'HTTP'
   } catch (error) {
     if (signal.aborted || ['ECONNABORTED', 'ETIMEDOUT'].includes(error.code)) errorCategory = 'TIMEOUT'

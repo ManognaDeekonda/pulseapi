@@ -1,5 +1,8 @@
 import { beforeAll, afterAll, beforeEach, afterEach, test, expect, vi } from 'vitest'
 import { once } from 'node:events'
+import { PassThrough, Readable, addAbortSignal } from 'node:stream'
+import { setImmediate as nextTurn } from 'node:timers/promises'
+import cron from 'node-cron'
 import dns from 'node:dns/promises'
 import axios from 'axios'
 import mongoose from 'mongoose'
@@ -87,6 +90,50 @@ test('slow and timeout change severity and clear stale HTTP evidence', async () 
   expect((await api.get(base + '/' + monitor.id + '/stats')).body.data.uptimePercentage).toBe(50)
 })
 
+test('a stalled response body is bounded by the monitor timeout', async () => {
+  const monitor = await Monitor.create({ ...config, timeoutMs: 3000 })
+  const deadline = new AbortController()
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(deadline.signal)
+  const reading = Promise.withResolvers()
+  const body = new Readable({ read() { reading.resolve() } })
+  vi.spyOn(axios, 'get').mockImplementationOnce(async (_url, { signal }) => ({
+    status: 200, data: addAbortSignal(signal, body)
+  }))
+
+  const pending = check(monitor.id)
+  // A checker that finishes on headers must also reach the assertion.
+  await Promise.race([reading.promise, pending])
+  deadline.abort()
+  await expect(pending).resolves.toMatchObject({
+    health: 'DOWN', errorCategory: 'TIMEOUT', httpStatus: 200
+  })
+  expect(timeout).toHaveBeenCalledWith(monitor.timeoutMs)
+  expect(body.destroyed).toBe(true)
+})
+
+test('a timed-out DNS lookup cannot start a late HTTP request', async () => {
+  const monitor = await Monitor.create({ ...config, url: 'https://delayed-dns.test', timeoutMs: 3000 })
+  const deadline = new AbortController()
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(deadline.signal)
+  const entered = Promise.withResolvers()
+  const lookup = Promise.withResolvers()
+  vi.spyOn(dns, 'lookup').mockImplementationOnce(() => {
+    entered.resolve()
+    return lookup.promise
+  })
+  const http = vi.spyOn(axios, 'get').mockRejectedValue(new Error('Unexpected outbound request'))
+
+  const pending = check(monitor.id)
+  await entered.promise
+  deadline.abort()
+  await expect(pending).resolves.toMatchObject({ health: 'DOWN', errorCategory: 'TIMEOUT' })
+  expect(timeout).toHaveBeenCalledWith(monitor.timeoutMs)
+  expect(http).not.toHaveBeenCalled()
+  lookup.resolve([{ address: '8.8.8.8', family: 4 }])
+  await nextTurn()
+  expect(http).not.toHaveBeenCalled()
+})
+
 test('scheduler selects due enabled monitors only and bounds the batch', async () => {
   const paused = await Monitor.create({ ...config, enabled: false })
   await Monitor.create({ ...config, nextCheckAt: new Date(Date.now() + 60000) })
@@ -99,6 +146,47 @@ test('scheduler selects due enabled monitors only and bounds the batch', async (
   await api.post(base + '/' + paused.id + '/check').expect(409)
   const checked = await Monitor.findOne({ health: 'UP' })
   expect(checked.nextCheckAt - checked.lastCheckedAt).toBe(60000)
+})
+
+test('manual and scheduled checks share the concurrency limit', async () => {
+  const manual = await Monitor.create(Array.from({ length: 2 }, (_, index) => ({
+    ...config, name: 'Manual ' + index, nextCheckAt: new Date(Date.now() + 60000)
+  })))
+  await Monitor.create(Array.from({ length: capacity }, (_, index) => ({
+    ...config, name: 'Scheduled ' + index, nextCheckAt: new Date(0)
+  })))
+
+  const overflow = await Monitor.create({ ...config, enabled: true, nextCheckAt: new Date(Date.now() + 60000) })
+  const manualReady = Promise.withResolvers()
+  const full = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  let active = 0
+  let peak = 0
+  const http = vi.spyOn(axios, 'get').mockImplementation(async () => {
+    active++
+    peak = Math.max(peak, active)
+    if (active === manual.length) manualReady.resolve()
+    if (active === capacity) full.resolve()
+    await release.promise
+    active--
+    return { status: 200, data: Readable.from(['healthy']) }
+  })
+
+  const requests = Promise.all(manual.map(m => api.post(base + '/' + m.id + '/check').expect(200)))
+  await manualReady.promise
+  const scheduled = tick()
+  try {
+    await full.promise
+    const rejected = await api.post(base + '/' + overflow.id + '/check').expect(503)
+    expect(rejected.body.error.code).toBe('CHECK_CAPACITY')
+  } finally {
+    release.resolve()
+    await Promise.all([requests, scheduled])
+  }
+  expect(peak).toBe(4)
+  expect(active).toBe(0)
+  expect(http).toHaveBeenCalledTimes(capacity)
+  expect(await CheckResult.countDocuments()).toBe(capacity)
 })
 
 test('live cron checks a due monitor and stops before another is added', async () => {
@@ -116,6 +204,35 @@ test('live cron checks a due monitor and stops before another is added', async (
   expect(await CheckResult.countDocuments()).toBe(1)
 }, 8000)
 
+test('stopping the scheduler waits for its in-flight health check', async () => {
+  const monitor = await Monitor.create({ ...config, nextCheckAt: new Date(0) })
+  const task = { stop: vi.fn() }
+  const schedule = vi.spyOn(cron, 'schedule').mockReturnValue(task)
+  const entered = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  vi.spyOn(axios, 'get').mockImplementationOnce(() => {
+    entered.resolve()
+    return release.promise
+  })
+
+  const stop = startScheduler()
+  const run = schedule.mock.calls[0][1]()
+  await entered.promise
+  let stopped = false
+  const stopping = stop().then(() => { stopped = true })
+  try {
+    await nextTurn()
+    expect(task.stop).toHaveBeenCalledOnce()
+    expect(stopped).toBe(false)
+  } finally {
+    release.resolve({ status: 200, data: Readable.from(['healthy']) })
+    await stopping
+  }
+  expect(await CheckResult.countDocuments({ monitorId: monitor.id })).toBe(1)
+  expect((await Monitor.findById(monitor.id)).health).toBe('UP')
+  await run
+})
+
 test('active request blocks competing checks, edits and deletion until retry', async () => {
   const monitor = await Monitor.create(config)
   const path = base + '/' + monitor.id
@@ -130,7 +247,9 @@ test('active request blocks competing checks, edits and deletion until retry', a
   await api.post(path.toUpperCase() + '/check').expect(409)
   await api.patch(path).send({ name: 'modified' }).expect(409)
   await api.delete(path + '?confirm=true').expect(409)
-  gate.resolve({ status: 500, data: { destroy() {} } })
+  const body = new PassThrough()
+  gate.resolve({ status: 500, data: body })
+  body.end('failure')
   await pending
   await api.delete(path + '?confirm=true').expect(200)
   expect(await CheckResult.countDocuments()).toBe(0)

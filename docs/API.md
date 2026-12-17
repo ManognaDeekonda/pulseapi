@@ -58,7 +58,7 @@ History and incident lists accept page (1–10000, default 1) and limit (1–100
 
 Manual checks require an enabled monitor. Paused monitors return 409 PAUSED. Concurrent checks, edits and confirmed deletion for a busy monitor return 409 MONITOR_BUSY. Retry after completion. All four slots occupied returns 503 CHECK_CAPACITY for a new manual check. The single cron task polls every second, takes up to four earliest due enabled monitors and waits for the batch before selecting more. Busy or excess work stays due. Both check paths set nextCheckAt to completion plus intervalSeconds. Slow batches can delay subsequent checks.
 
-Response time includes resolution and time to response headers or failure. The body is discarded. An exact status match is UP unless latency exceeds latencyThresholdMs (DEGRADED, LATENCY). Mismatches (HTTP), timeouts (TIMEOUT), DNS or connection failures (NETWORK) and blocked destinations (POLICY) are DOWN. A missing status means no HTTP response was observed.
+Response time includes DNS resolution and reading the response body through completion or failure. The checker discards chunks as it reads them. A timeout after headers is DOWN/TIMEOUT and retains the HTTP status. An exact status match is UP unless latency exceeds latencyThresholdMs (DEGRADED, LATENCY). Mismatches (HTTP), timeouts (TIMEOUT), DNS or connection failures (NETWORK) and blocked destinations (POLICY) are DOWN. A missing status means no HTTP response was observed.
 
 DOWN and DEGRADED observations increment one OPEN incident and update severity to CRITICAL or WARNING respectively. UP resolves it. lastObservedAt tracks the last failure. durationMs measures time from first failure to recovery or now. A later failure starts a new incident.
 
